@@ -1,0 +1,28 @@
+{
+  "interceptorInputVersion": "1.0",
+  "mcp": {
+    "rawGatewayRequest": {
+      "body": "{\"jsonrpc\": \"2.0\", \"id\": 7, \"method\": \"tools/call\", \"params\": {\"name\": \"docs___get_document\", \"arguments\": {\"document_id\": \"kb-001\"}}}"
+    },
+    "gatewayRequest": {
+      "path": "/mcp",
+      "httpMethod": "POST",
+      "context": {
+        "identity": {
+          "awsPrincipalArn": "arn:aws:iam::111122223333:role/MyCallerRole"
+        }
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "docs___get_document",
+          "arguments": {
+            "document_id": "kb-001"
+          }
+        }
+      }
+    }
+  }
+}

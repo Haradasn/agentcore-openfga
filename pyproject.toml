@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentcore-openfga"
+version = "0.1.0"
+description = "Authorize Amazon Bedrock AgentCore Gateway tool calls with OpenFGA (Lambda interceptor + Strands hook)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Shinya Harada" }]
+keywords = ["openfga", "fga", "rebac", "authorization", "bedrock", "agentcore", "mcp", "ai-agents", "strands"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+  "Development Status :: 3 - Alpha",
+]
+dependencies = ["openfga-sdk>=0.11.0,<0.12"]
+
+[project.optional-dependencies]
+strands = ["strands-agents>=1.70.0,<2"]
+dev = ["pytest==9.2.0", "ruff==0.17.8", "strands-agents==1.70.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentcore_openfga"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE"]

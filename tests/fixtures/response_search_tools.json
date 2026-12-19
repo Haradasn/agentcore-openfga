@@ -1,0 +1,83 @@
+{
+  "interceptorInputVersion": "1.0",
+  "mcp": {
+    "rawGatewayRequest": {
+      "body": "{\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"tools/call\", \"params\": {\"name\": \"x_amz_bedrock_agentcore_search\", \"arguments\": {\"query\": \"refund an order\"}}}"
+    },
+    "gatewayRequest": {
+      "path": "/mcp",
+      "httpMethod": "POST",
+      "headers": {
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImV4YW1wbGUta2V5IiwidHlwIjoiSldUIn0.eyJzdWIiOiJhbm5lIiwiY2xpZW50X2lkIjoic3VwcG9ydC1ib3QiLCJ0b2tlbl91c2UiOiJhY2Nlc3MiLCJzY29wZSI6ImFnZW50Y29yZS9pbnZva2UiLCJpc3MiOiJodHRwczovL2NvZ25pdG8taWRwLnVzLXdlc3QtMi5hbWF6b25hd3MuY29tL3VzLXdlc3QtMl9FWEFNUExFIiwiZXhwIjoxODkzNDU2MDAwfQ.ZXhhbXBsZS1zaWduYXR1cmU",
+        "Content-Type": "application/json",
+        "Mcp-Session-Id": "example-session-id",
+        "User-Agent": "example-mcp-client/1.0"
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "x_amz_bedrock_agentcore_search",
+          "arguments": {
+            "query": "refund an order"
+          }
+        }
+      }
+    },
+    "gatewayResponse": {
+      "statusCode": 200,
+      "headers": {
+        "Mcp-Session-Id": "example-session-id"
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"tools\": [{\"name\": \"billing___issue_refund\", \"description\": \"Issue a refund\", \"inputSchema\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\"}}, \"required\": [\"order_id\"]}}, {\"name\": \"docs___get_document\", \"description\": \"Read a document\", \"inputSchema\": {\"type\": \"object\", \"properties\": {\"document_id\": {\"type\": \"string\"}}, \"required\": [\"document_id\"]}}]}"
+            }
+          ],
+          "structuredContent": {
+            "tools": [
+              {
+                "name": "billing___issue_refund",
+                "description": "Issue a refund",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "order_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "order_id"
+                  ]
+                }
+              },
+              {
+                "name": "docs___get_document",
+                "description": "Read a document",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "document_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "document_id"
+                  ]
+                }
+              }
+            ]
+          },
+          "isError": false
+        }
+      }
+    }
+  }
+}

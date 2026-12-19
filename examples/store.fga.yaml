@@ -1,0 +1,169 @@
+name: agentcore-openfga example
+model_file: ./model.fga
+
+tuples:
+  # people, groups, roles
+  - user: user:anne
+    relation: member
+    object: group:support
+  - user: user:beth
+    relation: member
+    object: group:finance
+  - user: group:support#member
+    relation: assignee
+    object: role:support_agent
+  - user: group:finance#member
+    relation: assignee
+    object: role:finance
+
+  # tools anyone may call
+  - user: user:*
+    relation: can_call
+    object: tool:x_amz_bedrock_agentcore_search
+  - user: user:*
+    relation: can_call
+    object: tool:time___get_datetime
+
+  # docs tools for support, refunds for finance
+  - user: role:support_agent#assignee
+    relation: can_call
+    object: tool:docs___get_document
+  - user: role:support_agent#assignee
+    relation: can_call
+    object: tool:docs___update_document
+  - user: role:finance#assignee
+    relation: can_call
+    object: tool:billing___issue_refund
+
+  # carl (contractor) may read documents for one hour only
+  - user: user:carl
+    relation: can_call
+    object: tool:docs___get_document
+    condition:
+      name: temporal_grant
+      context:
+        grant_time: "2026-12-19T09:00:00Z"
+        grant_duration: 1h
+
+  # which agents (OAuth clients) may use which tools
+  - user: agent:*
+    relation: allowed_agent
+    object: tool:x_amz_bedrock_agentcore_search
+  - user: agent:*
+    relation: allowed_agent
+    object: tool:time___get_datetime
+  - user: agent:support-bot
+    relation: allowed_agent
+    object: tool:docs___get_document
+  - user: agent:support-bot
+    relation: allowed_agent
+    object: tool:docs___update_document
+  - user: agent:finance-bot
+    relation: allowed_agent
+    object: tool:billing___issue_refund
+
+  # documents referenced by tool arguments
+  - user: group:support#member
+    relation: viewer
+    object: folder:kb
+  - user: folder:kb
+    relation: parent
+    object: document:kb-001
+  - user: user:anne
+    relation: owner
+    object: document:case-42
+  - user: user:carl
+    relation: viewer
+    object: document:kb-002
+
+tests:
+  - name: tool level access
+    check:
+      - user: user:anne
+        object: tool:docs___get_document
+        context:
+          current_time: "2026-12-19T12:00:00Z"
+        assertions:
+          can_call: true
+      - user: user:anne
+        object: tool:billing___issue_refund
+        context:
+          current_time: "2026-12-19T12:00:00Z"
+        assertions:
+          can_call: false
+      - user: user:beth
+        object: tool:billing___issue_refund
+        context:
+          current_time: "2026-12-19T12:00:00Z"
+        assertions:
+          can_call: true
+      - user: user:dave
+        object: tool:time___get_datetime
+        context:
+          current_time: "2026-12-19T12:00:00Z"
+        assertions:
+          can_call: true
+
+  - name: temporary access expires
+    check:
+      - user: user:carl
+        object: tool:docs___get_document
+        context:
+          current_time: "2026-12-19T09:30:00Z"
+        assertions:
+          can_call: true
+      - user: user:carl
+        object: tool:docs___get_document
+        context:
+          current_time: "2026-12-19T10:30:00Z"
+        assertions:
+          can_call: false
+
+  - name: agent must be allowed too
+    check:
+      - user: agent:support-bot
+        object: tool:docs___get_document
+        assertions:
+          allowed_agent: true
+      - user: agent:support-bot
+        object: tool:billing___issue_refund
+        assertions:
+          allowed_agent: false
+      - user: agent:random-bot
+        object: tool:time___get_datetime
+        assertions:
+          allowed_agent: true
+
+  - name: argument-derived document access
+    check:
+      - user: user:anne
+        object: document:kb-001
+        assertions:
+          viewer: true
+          editor: false
+      - user: user:anne
+        object: document:case-42
+        assertions:
+          viewer: true
+          editor: true
+      - user: user:beth
+        object: document:case-42
+        assertions:
+          viewer: false
+      - user: user:carl
+        object: document:kb-002
+        assertions:
+          viewer: true
+
+  - name: tools/list for a user
+    list_objects:
+      - user: user:anne
+        type: tool
+        context:
+          current_time: "2026-12-19T12:00:00Z"
+        assertions:
+          can_call:
+            - tool:x_amz_bedrock_agentcore_search
+            - tool:time___get_datetime
+            - tool:docs___get_document
+            - tool:docs___update_document

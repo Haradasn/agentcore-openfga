@@ -1,0 +1,19 @@
+{
+  "principal": "user:{claims.sub}",
+  "default": [
+    { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+    { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
+  ],
+  "tools": {
+    "docs___get_document": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" },
+      { "relation": "viewer", "object": "document:{args.document_id}" }
+    ],
+    "docs___update_document": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" },
+      { "relation": "editor", "object": "document:{args.document_id}" }
+    ]
+  }
+}

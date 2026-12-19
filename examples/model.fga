@@ -1,0 +1,41 @@
+model
+  schema 1.1
+
+# People who sign in to the agent (JWT "sub").
+type user
+
+# The agent / OAuth client acting for the user (JWT "client_id").
+type agent
+
+type group
+  relations
+    define member: [user]
+
+type role
+  relations
+    define assignee: [user, group#member]
+
+# One object per MCP tool exposed by the AgentCore Gateway.
+# Object ids are the gateway tool names, e.g. tool:docs___get_document.
+type tool
+  relations
+    # The human may use the tool (directly, through a role, publicly, or for a limited time).
+    define can_call: [user, user:*, role#assignee, user with temporal_grant]
+    # The agent (OAuth client) is allowed to use the tool at all.
+    define allowed_agent: [agent, agent:*]
+
+type folder
+  relations
+    define viewer: [user, group#member]
+
+# A resource that tool arguments point at (args.document_id).
+type document
+  relations
+    define parent: [folder]
+    define owner: [user]
+    define editor: [user, group#member] or owner
+    define viewer: [user, group#member] or editor or viewer from parent
+
+condition temporal_grant(current_time: timestamp, grant_time: timestamp, grant_duration: duration) {
+  current_time < grant_time + grant_duration
+}
