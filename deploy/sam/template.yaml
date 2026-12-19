@@ -1,0 +1,91 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  agentcore-openfga - Lambda interceptor that authorizes Amazon Bedrock AgentCore
+  Gateway tool calls with OpenFGA. EXAMPLE ONLY: review before deploying.
+  Build and deploy from the repository root:
+    sam build -t deploy/sam/template.yaml && sam deploy --guided
+
+Parameters:
+  FgaApiUrl:
+    Type: String
+    Description: OpenFGA API URL reachable from Lambda (e.g. https://fga.internal.example.com)
+  FgaStoreId:
+    Type: String
+  FgaModelId:
+    Type: String
+    Description: Pin the authorization model id (recommended)
+  FgaCredentialsSecretArn:
+    Type: String
+    Default: ""
+    Description: >
+      Optional Secrets Manager secret with JSON credentials, e.g.
+      {"method":"client_credentials","client_id":"...","client_secret":"...","api_issuer":"...","api_audience":"..."}
+      or {"method":"api_token","api_token":"..."}
+  IdentitySource:
+    Type: String
+    AllowedValues: [jwt, iam]
+    Default: jwt
+    Description: jwt for CUSTOM_JWT gateways (needs passRequestHeaders=true), iam for AWS_IAM gateways
+  FgaRules:
+    Type: String
+    Default: ""
+    Description: Inline JSON rule set (see examples/rules.json). Empty = can_call on tool:{tool} for user:{claims.sub}
+  SubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Optional private subnets when OpenFGA is only reachable inside a VPC
+  SecurityGroupIds:
+    Type: CommaDelimitedList
+    Default: ""
+
+Conditions:
+  HasSecret: !Not [!Equals [!Ref FgaCredentialsSecretArn, ""]]
+  InVpc: !Not [!Equals [!Join ["", !Ref SubnetIds], ""]]
+
+Resources:
+  InterceptorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: AgentCore Gateway REQUEST/RESPONSE interceptor backed by OpenFGA
+      CodeUri: ../../src/
+      Handler: agentcore_openfga.interceptor.lambda_handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          FGA_API_URL: !Ref FgaApiUrl
+          FGA_STORE_ID: !Ref FgaStoreId
+          FGA_MODEL_ID: !Ref FgaModelId
+          FGA_CREDENTIALS_SECRET_ARN: !If [HasSecret, !Ref FgaCredentialsSecretArn, !Ref AWS::NoValue]
+          FGA_IDENTITY_SOURCE: !Ref IdentitySource
+          FGA_RULES: !Ref FgaRules
+          FGA_TIMEOUT_MS: "3000"
+          LOG_LEVEL: INFO
+      VpcConfig: !If
+        - InVpc
+        - SubnetIds: !Ref SubnetIds
+          SecurityGroupIds: !Ref SecurityGroupIds
+        - !Ref AWS::NoValue
+      Policies:
+        - !If
+          - HasSecret
+          - Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref FgaCredentialsSecretArn
+          - !Ref AWS::NoValue
+        - !If
+          - InVpc
+          - AWSLambdaVPCAccessExecutionRole
+          - !Ref AWS::NoValue
+
+Outputs:
+  InterceptorFunctionArn:
+    Description: >
+      Use as interceptorConfigurations[].interceptor.lambda.arn with
+      interceptionPoints ["REQUEST","RESPONSE"] and inputConfiguration.passRequestHeaders=true (JWT).
+      The gateway service role needs lambda:InvokeFunction on this ARN.
+    Value: !GetAtt InterceptorFunction.Arn
