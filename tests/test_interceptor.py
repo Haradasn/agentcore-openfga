@@ -284,3 +284,75 @@ def test_rules_from_env(tmp_path):
     assert inline.principal == "member:{claims.email}"
     from_file = rules_from_env({"FGA_RULES_FILE": str(EXAMPLES / "rules.json")})
     assert "docs___get_document" in from_file.tools
+
+
+# -- methods other than tools/call -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "resources/read",
+        "resources/list",
+        "resources/templates/list",
+        "prompts/get",
+        "prompts/list",
+        "tasks/get",
+        "tasks/cancel",
+        "TOOLS/CALL",
+        "tools/call ",
+        "something/new",
+        "notifications",
+        "",
+        None,
+        5,
+    ],
+)
+def test_unauthorized_methods_are_denied(interceptor, anne_client, method):
+    event = load_fixture("request_tools_list.json")
+    event["mcp"]["gatewayRequest"]["body"]["method"] = method
+    _assert_denied(interceptor(event, None), 2)
+    assert anne_client.calls == []
+
+
+def test_missing_method_is_denied(interceptor):
+    event = load_fixture("request_tools_list.json")
+    del event["mcp"]["gatewayRequest"]["body"]["method"]
+    _assert_denied(interceptor(event, None), 2)
+
+
+def test_extra_methods_can_be_passed_through(make_authorizer, anne_client):
+    settings = InterceptorSettings.from_env({"FGA_PASSTHROUGH_METHODS": "prompts/list, prompts/get"})
+    interceptor = Interceptor(make_authorizer(anne_client), settings)
+    event = load_fixture("request_tools_list.json")
+    event["mcp"]["gatewayRequest"]["body"]["method"] = "prompts/get"
+    assert "transformedGatewayRequest" in interceptor(event, None)["mcp"]
+    event["mcp"]["gatewayRequest"]["body"]["method"] = "resources/read"
+    _assert_denied(interceptor(event, None), 2)
+
+
+def test_tools_call_cannot_be_configured_as_passthrough():
+    with pytest.raises(ValueError):
+        InterceptorSettings.from_env({"FGA_PASSTHROUGH_METHODS": "tools/call"})
+
+
+@pytest.mark.parametrize("body", ["event: message\ndata: {}", [{"result": {"tools": [{"name": "x"}]}}], None])
+def test_unreadable_tools_list_response_is_emptied(interceptor, body):
+    event = load_fixture("response_tools_list.json")
+    event["mcp"]["gatewayResponse"]["body"] = body
+    out = interceptor(event, None)["mcp"]["transformedGatewayResponse"]["body"]
+    assert out == {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
+
+
+def test_tool_list_is_filtered_even_if_the_request_is_unknown(interceptor):
+    event = load_fixture("response_tools_list.json")
+    event["mcp"]["gatewayRequest"]["body"] = None
+    tools = interceptor(event, None)["mcp"]["transformedGatewayResponse"]["body"]["result"]["tools"]
+    assert "billing___issue_refund" not in [t["name"] for t in tools]
+
+
+def test_tool_name_cannot_forge_log_lines(interceptor, caplog):
+    with caplog.at_level("INFO"):
+        interceptor(_call_event(name="a\nallow tool=b reason=allowed"), None)
+    assert caplog.records
+    assert all("\n" not in r.getMessage() for r in caplog.records)

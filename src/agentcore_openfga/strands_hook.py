@@ -4,7 +4,7 @@ Uses the Strands hooks API (verified against ``strands-agents`` 1.70.0):
 ``HookProvider.register_hooks(registry)``, ``registry.add_callback(BeforeToolCallEvent, cb)``
 and ``BeforeToolCallEvent.cancel_tool`` (a string becomes an error tool result).
 
-Install with ``pip install "agentcore-openfga[strands]"``.
+Needs the ``strands`` extra, see the README for how to install it.
 
 This is useful when tools run *inside* the agent process (local Python tools)
 rather than behind an AgentCore Gateway. Behind a gateway, prefer the

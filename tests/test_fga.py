@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import socket
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -121,3 +123,23 @@ def test_client_from_env_reads_secret(monkeypatch):
 def test_client_from_env_requires_url():
     with pytest.raises(KeyError):
         client_from_env({"FGA_STORE_ID": "x"})
+
+
+@pytest.mark.parametrize(("env", "attempts"), [({}, 2), ({"FGA_MAX_RETRIES": "0"}, 1)])
+def test_unresponsive_server_denies_within_the_retry_budget(env, attempts):
+    """Total wait is timeout x (1 + retries); it has to fit in the Lambda timeout."""
+    with socket.create_server(("127.0.0.1", 0), backlog=16) as server:  # accepts, never answers
+        server.settimeout(0.2)
+        url = f"http://127.0.0.1:{server.getsockname()[1]}"
+        client = client_from_env(
+            {"FGA_API_URL": url, "FGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "FGA_TIMEOUT_MS": "200", **env}
+        )
+        decision = ToolAuthorizer(client).authorize_tool_call("a___b", {}, claims={"sub": "anne"})
+        connections = []
+        with contextlib.suppress(TimeoutError):
+            while True:
+                connections.append(server.accept()[0])
+        for conn in connections:
+            conn.close()
+    assert not decision.allowed
+    assert len(connections) == attempts

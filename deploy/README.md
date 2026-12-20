@@ -1,7 +1,7 @@
 # Deploying the interceptor (example)
 
-`sam/template.yaml` is an **example** AWS SAM template. It is not deployed or tested
-against AWS by this repository's CI. Review it (network access to OpenFGA, IAM,
+`sam/template.yaml` is an **example** AWS SAM template. It was deployed once by hand
+(inside a VPC, 2026-12-20) through the live test below; CI does not deploy it. Review it (network access to OpenFGA, IAM,
 logging) before use.
 
 ```bash
@@ -32,3 +32,20 @@ interceptor function (and only that function).
 
 For an existing gateway use the UpdateGateway API with the same
 `interceptorConfigurations` structure.
+
+## Live test (disposable)
+
+`live-test/` creates a complete throwaway environment: AgentCore Gateway, Cognito user
+pool, dummy tools, and an in-memory OpenFGA on a `t4g.micro` that only the interceptor
+can reach. It needs the AWS CLI, `uv`, an S3 bucket for artifacts and a **non-production**
+account. The EC2 instance and its public IP are billed until you delete the stack.
+
+```bash
+deploy/live-test/deploy.sh <artifact-bucket>
+python3 deploy/live-test/live_test.py setup    # test users, OpenFGA store, interceptor config
+python3 deploy/live-test/live_test.py test     # allow/deny matrix
+python3 deploy/live-test/live_test.py outage   # freezes OpenFGA; calls must still be denied
+aws cloudformation delete-stack --stack-name agentcore-openfga-live
+```
+
+Deleting the stack leaves the artifact bucket and the Lambda log groups behind.

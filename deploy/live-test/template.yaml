@@ -1,0 +1,286 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  agentcore-openfga live test - disposable AgentCore Gateway, Cognito, dummy tools and an
+  in-memory OpenFGA on EC2, wired to the interceptor from ../sam/template.yaml. NOT for production.
+
+Parameters:
+  FgaStoreId:
+    Type: String
+    Default: not-loaded-yet
+    Description: Known only after the store is imported. Until then the interceptor denies everything.
+  FgaModelId:
+    Type: String
+    Default: not-loaded-yet
+  FgaRules:
+    Type: String
+  OpenFgaVersion:
+    Type: String
+    Default: v1.23.1
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+
+Resources:
+  # --- network: one public subnet; OpenFGA accepts traffic from the interceptor only ---
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.50.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.50.0.0/25
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+  InterceptorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: agentcore-openfga interceptor Lambda
+      VpcId: !Ref Vpc
+  OpenFgaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: OpenFGA HTTP API from the interceptor only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref InterceptorSecurityGroup
+
+  # --- OpenFGA (in-memory; managed through SSM Run Command, no SSH) ---
+  OpenFgaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+  OpenFgaInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref OpenFgaRole]
+  OpenFgaInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: [DefaultRoute, SubnetRoute]
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t4g.micro
+      IamInstanceProfile: !Ref OpenFgaInstanceProfile
+      MetadataOptions:
+        HttpTokens: required
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref Subnet
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref OpenFgaSecurityGroup]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker
+          systemctl enable --now docker
+          docker run -d --name openfga --restart unless-stopped -p 8080:8080 \
+            openfga/openfga:${OpenFgaVersion} run --playground-enabled=false
+      Tags:
+        - { Key: Name, Value: !Sub "${AWS::StackName}-openfga" }
+
+  # --- the interceptor: this repository's example template ---
+  Interceptor:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ../sam/template.yaml
+      Parameters:
+        FgaApiUrl: !Sub http://${OpenFgaInstance.PrivateIp}:8080
+        FgaStoreId: !Ref FgaStoreId
+        FgaModelId: !Ref FgaModelId
+        FgaRules: !Ref FgaRules
+        SubnetIds: !Ref Subnet
+        SecurityGroupIds: !Ref InterceptorSecurityGroup
+
+  # --- inbound auth ---
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+  SupportBotClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: support-bot
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+  FinanceBotClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: finance-bot
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+
+  # --- dummy tools (echo only) ---
+  ToolRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+  ToolFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt ToolRole.Arn
+      Code:
+        ZipFile: |
+          def handler(event, context):
+              custom = getattr(context.client_context, "custom", None) or {}
+              tool = custom.get("bedrockAgentCoreToolName")
+              print("TOOL_EXECUTED", tool)
+              return {"executed": tool, "arguments": event}
+
+  # --- gateway ---
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: invoke-interceptor-and-tools
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt Interceptor.Outputs.InterceptorFunctionArn
+                  - !GetAtt ToolFunction.Arn
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !Sub ${AWS::StackName}-gw
+      RoleArn: !GetAtt GatewayRole.Arn
+      ProtocolType: MCP
+      ProtocolConfiguration:
+        Mcp:
+          SearchType: SEMANTIC
+      AuthorizerType: CUSTOM_JWT
+      AuthorizerConfiguration:
+        CustomJWTAuthorizer:
+          DiscoveryUrl: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}/.well-known/openid-configuration
+          AllowedClients: [!Ref SupportBotClient, !Ref FinanceBotClient]
+      InterceptorConfigurations:
+        - Interceptor:
+            Lambda:
+              Arn: !GetAtt Interceptor.Outputs.InterceptorFunctionArn
+          InterceptionPoints: [REQUEST, RESPONSE]
+          InputConfiguration:
+            PassRequestHeaders: true
+  DocsTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: docs
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt ToolFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: get_document
+                  Description: Read a document by id
+                  InputSchema: &docInput
+                    Type: object
+                    Properties:
+                      document_id: { Type: string }
+                    Required: [document_id]
+                - Name: update_document
+                  Description: Update a document by id
+                  InputSchema: *docInput
+  BillingTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: billing
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt ToolFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: issue_refund
+                  Description: Issue a refund for an order (dummy)
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      order_id: { Type: string }
+                    Required: [order_id]
+  TimeTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !Ref Gateway
+      Name: time
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt ToolFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: get_datetime
+                  Description: Get the current date and time
+                  InputSchema: { Type: object }
+
+Outputs:
+  GatewayUrl: { Value: !GetAtt Gateway.GatewayUrl }
+  UserPoolId: { Value: !Ref UserPool }
+  SupportBotClientId: { Value: !Ref SupportBotClient }
+  FinanceBotClientId: { Value: !Ref FinanceBotClient }
+  OpenFgaInstanceId: { Value: !Ref OpenFgaInstance }
+  InterceptorFunctionArn: { Value: !GetAtt Interceptor.Outputs.InterceptorFunctionArn }

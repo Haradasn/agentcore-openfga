@@ -41,6 +41,12 @@ logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 OUTPUT_VERSION = "1.0"
 DEFAULT_SEARCH_TOOL = "x_amz_bedrock_agentcore_search"
 
+#: MCP methods forwarded without an OpenFGA check: handshake, liveness and
+#: ``tools/list`` (filtered in the RESPONSE interceptor). ``notifications/*`` is
+#: forwarded too. Everything else except ``tools/call`` is denied, because e.g.
+#: ``resources/read`` or ``prompts/get`` return data this project does not authorize.
+PASSTHROUGH_METHODS = frozenset({"initialize", "ping", "server/discover", "tools/list"})
+
 
 @dataclass(frozen=True)
 class InterceptorSettings:
@@ -50,6 +56,7 @@ class InterceptorSettings:
     deny_error_code: int = -32003
     search_tool_name: str = DEFAULT_SEARCH_TOOL
     http_target_mode: str = "deny"  # or "passthrough"
+    extra_passthrough_methods: frozenset[str] = frozenset()  # forwarded WITHOUT any check
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> InterceptorSettings:
@@ -61,7 +68,12 @@ class InterceptorSettings:
             deny_error_code=int(env.get("FGA_DENY_ERROR_CODE", "-32003")),
             search_tool_name=env.get("FGA_SEARCH_TOOL_NAME", DEFAULT_SEARCH_TOOL),
             http_target_mode=env.get("FGA_HTTP_TARGET_MODE", "deny"),
+            extra_passthrough_methods=frozenset(
+                m.strip() for m in env.get("FGA_PASSTHROUGH_METHODS", "").split(",") if m.strip()
+            ),
         )
+        if "tools/call" in settings.extra_passthrough_methods:
+            raise ValueError("FGA_PASSTHROUGH_METHODS must not contain 'tools/call'")
         if settings.identity_source not in ("jwt", "iam"):
             raise ValueError("FGA_IDENTITY_SOURCE must be 'jwt' or 'iam'")
         if settings.deny_style not in ("jsonrpc_error", "tool_error"):
@@ -123,10 +135,11 @@ class Interceptor:
         if not isinstance(body, Mapping):
             return self._deny(None, "malformed MCP request body")
         request_id = body.get("id")
-        if body.get("method") != "tools/call":
-            # tools/list, initialize, ping, notifications...: let them through.
-            # tools/list results are filtered by the RESPONSE interceptor.
-            return _pass_request(body)
+        method = body.get("method")
+        if method != "tools/call":
+            if self._is_passthrough(method):
+                return _pass_request(body)
+            return self._deny(request_id, f"method {method!r} is not authorized by this interceptor")
 
         params = body.get("params")
         if not isinstance(params, Mapping) or not isinstance(params.get("name"), str):
@@ -138,7 +151,7 @@ class Interceptor:
 
         identity = self._identity(gateway_request)
         if identity.is_empty:
-            logger.info("deny tool=%s reason=missing identity", tool_name)
+            logger.info("deny tool=%r reason=missing identity", tool_name)
             return self._deny(request_id, "missing caller identity", tool_name)
 
         decision = self.authorizer.authorize_tool_call(
@@ -148,7 +161,7 @@ class Interceptor:
             iam_principal_arn=identity.iam_principal_arn,
         )
         logger.info(
-            "%s tool=%s reason=%s", "allow" if decision.allowed else "deny", tool_name, decision.reason
+            "%s tool=%r reason=%r", "allow" if decision.allowed else "deny", tool_name, decision.reason
         )
         if decision.allowed:
             return _pass_request(body)
@@ -165,27 +178,45 @@ class Interceptor:
         req_body = gateway_request.get("body") if isinstance(gateway_request, Mapping) else None
         method = req_body.get("method") if isinstance(req_body, Mapping) else None
 
+        params = req_body.get("params") if isinstance(req_body, Mapping) else None
+        is_search = (
+            method == "tools/call"
+            and isinstance(params, Mapping)
+            and params.get("name") == self.settings.search_tool_name
+        )
+
         result = body.get("result") if isinstance(body, Mapping) else None
         if not isinstance(result, Mapping):
-            return _respond(status, body)  # JSON-RPC error or non-result event: unchanged
+            if isinstance(body, Mapping) and "result" not in body:
+                return _respond(status, body)  # JSON-RPC error or notification: unchanged
+            # A shape we cannot filter: never forward a tool listing unfiltered.
+            request_id = req_body.get("id") if isinstance(req_body, Mapping) else None
+            if method == "tools/list":
+                logger.warning("unreadable tools/list response, returning an empty list")
+                return _respond(status, {"jsonrpc": "2.0", "id": request_id, "result": {"tools": []}})
+            if is_search:
+                return self._deny(request_id, "unreadable search response", self.settings.search_tool_name)
+            return _respond(status, body)
 
-        if method == "tools/list" and isinstance(result.get("tools"), list):
+        if method != "tools/call" and isinstance(result.get("tools"), list):
             identity = self._identity(gateway_request)
             tools = self._filter(result["tools"], identity)
             return _respond(status, {**body, "result": {**result, "tools": tools}})
 
-        params = req_body.get("params") if isinstance(req_body, Mapping) else None
-        if (
-            method == "tools/call"
-            and isinstance(params, Mapping)
-            and params.get("name") == self.settings.search_tool_name
-        ):
+        if is_search:
             identity = self._identity(gateway_request)
             return _respond(status, {**body, "result": self._filter_search_result(result, identity)})
 
         return _respond(status, body)
 
     # -- helpers -------------------------------------------------------------
+    def _is_passthrough(self, method: Any) -> bool:
+        return isinstance(method, str) and (
+            method in PASSTHROUGH_METHODS
+            or method in self.settings.extra_passthrough_methods
+            or method.startswith("notifications/")
+        )
+
     def _identity(self, gateway_request: Any) -> CallerIdentity:
         return identity_from_gateway_request(gateway_request, self.settings.identity_source)
 

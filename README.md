@@ -7,9 +7,10 @@ MCP `tools/call` into one or more OpenFGA checks, hides tools the caller may not
 use from `tools/list`, and fails closed. An optional **Strands Agents** hook runs
 the same checks for tools that live inside the agent process.
 
-> Status: alpha (0.1.0). Tested with unit tests and against a local OpenFGA
-> server. It has **not** been run against a real AgentCore Gateway yet: see
-> [Contract notes](#contract-notes-confirmed-vs-assumed).
+> Status: alpha (0.1.0). Tested with unit tests, against a local OpenFGA server,
+> and on a live AgentCore Gateway (CUSTOM_JWT with Cognito, Lambda targets,
+> ap-northeast-1, 2026-12-20) with the stack in [`deploy/live-test/`](deploy/live-test/).
+> What that run covered: [Contract notes](#contract-notes-confirmed-vs-assumed).
 
 ## Why
 
@@ -95,23 +96,47 @@ Tool objects use the gateway's tool names, which are `<target>___<tool>`
 ```json
 {
   "principal": "user:{claims.sub}",
-  "default": [
-    { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
-    { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
-  ],
+  "default": null,
   "tools": {
     "docs___get_document": [
       { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
       { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" },
       { "relation": "viewer", "object": "document:{args.document_id}" }
+    ],
+    "docs___update_document": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" },
+      { "relation": "editor", "object": "document:{args.document_id}" }
+    ],
+    "billing___issue_refund": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
+    ],
+    "time___get_datetime": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
+    ],
+    "x_amz_bedrock_agentcore_search": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
     ]
   }
 }
 ```
 
 * All checks of a rule must pass.
-* `tools` keys are exact names or `fnmatch` patterns (`billing___*`). Tools that
-  match nothing use `default`; set `"default": null` to deny unknown tools.
+* `tools` keys are exact names or `fnmatch` patterns (`billing___*`). An exact name
+  wins, then the pattern with the most literal characters; order does not matter.
+* Tools that match nothing use `default`. Keep `"default": null` (deny): with default
+  checks, a tool added to the gateway later is guarded at tool level only, without
+  anyone deciding which resource check it needs. **If you omit `default`**, it is
+  `can_call` on `tool:{tool}`, not deny.
+* Only the arguments named in a rule are checked. If a tool also accepts, say,
+  `document_ids` or a path, add checks for them or do not expose that argument.
+* `client_id` is the claim in Cognito access tokens. Other identity providers use
+  e.g. `azp` or `appid`; a missing claim denies the call.
+* Claim names may contain letters, digits, `_`, `-` and `:` (`{claims.custom:tenant}`).
+  Other names, such as URL-style claims, are rejected when the rules load.
 * Template variables: `tool`, `target`, `tool_short`, `args.*`, `claims.*`,
   `iam.principal_arn`, `user` (the rendered principal), `now` (RFC 3339 UTC).
 * A check without `user` uses `principal`.
@@ -134,8 +159,7 @@ or the functional form `authorize_tool_call("user:anne", "get_weather", {"city":
 
 ### 4. Deploy the interceptor (example)
 
-See [`deploy/`](deploy/README.md): an AWS SAM template (validated with `cfn-lint`,
-not deployed by this repo) and the `create-gateway` call with
+See [`deploy/`](deploy/README.md): an AWS SAM template and the `create-gateway` call with
 `interceptionPoints: ["REQUEST", "RESPONSE"]` and
 `inputConfiguration.passRequestHeaders: true`. Handler:
 `agentcore_openfga.interceptor.lambda_handler`.
@@ -152,9 +176,31 @@ agent("Summarize kb-001", invocation_state={"fga_user": "user:anne"})
 
 The hook uses `BeforeToolCallEvent` and sets `cancel_tool`, so a denied call
 becomes an error tool result the model can see. Pass `identity=` to resolve the
-user differently. Install with `pip install "agentcore-openfga[strands]"`.
+user differently. The package is not on PyPI yet; install it from GitHub:
+
+```bash
+pip install "agentcore-openfga[strands] @ git+https://github.com/Haradasn/agentcore-openfga"
+```
+
 Prefer the gateway interceptor when tools are behind a gateway: agent code
 cannot bypass it.
+
+### Combining with your own interceptor
+
+```python
+from agentcore_openfga import lambda_handler as authorize
+
+
+def handler(event, context):
+    result = authorize(event, context)
+    mcp = result.get("mcp", {})
+    if "transformedGatewayRequest" in mcp:  # allowed request: add your own logic here
+        ...
+    return result
+```
+
+Authorize first and do not change the tool name or arguments afterwards; otherwise the
+gateway runs something other than what was checked.
 
 ## Configuration (Lambda environment)
 
@@ -165,13 +211,15 @@ cannot bypass it.
 | `FGA_MODEL_ID` | unset | Authorization model id. Pin it in production. |
 | `FGA_CREDENTIALS_SECRET_ARN` | unset | Secrets Manager JSON: `{"method":"api_token","api_token":...}` or `{"method":"client_credentials","client_id":...,"client_secret":...,"api_issuer":...,"api_audience":...}` (Auth0 FGA / Okta FGA use the latter) |
 | `FGA_CONSISTENCY` | unset | `MINIMIZE_LATENCY` or `HIGHER_CONSISTENCY` |
-| `FGA_TIMEOUT_MS` | `3000` | OpenFGA request timeout |
+| `FGA_TIMEOUT_MS` | `3000` | OpenFGA request timeout, per attempt |
+| `FGA_MAX_RETRIES` | `1` | Retries after a timeout, connection error, 429 or 5xx. Keep `FGA_TIMEOUT_MS` x (1 + retries) below the Lambda timeout (10 s in the template), or the gateway returns HTTP 500 instead of the deny. The SDK also honors a server's `Retry-After`; use `0` to never wait. |
 | `FGA_RULES` / `FGA_RULES_FILE` | default rule | Inline JSON / path to the rule set |
 | `FGA_IDENTITY_SOURCE` | `jwt` | `jwt` (CUSTOM_JWT gateway) or `iam` (AWS_IAM gateway) |
 | `FGA_DENY_STYLE` | `jsonrpc_error` | or `tool_error` (MCP result with `isError: true`) |
 | `FGA_DENY_STATUS_CODE` | `200` | HTTP status of the deny response |
 | `FGA_DENY_ERROR_CODE` | `-32003` | JSON-RPC error code of the deny response |
 | `FGA_SEARCH_TOOL_NAME` | `x_amz_bedrock_agentcore_search` | Built-in semantic search tool whose results are filtered |
+| `FGA_PASSTHROUGH_METHODS` | unset | Comma-separated extra MCP methods to forward **without any OpenFGA check**, e.g. `prompts/list,prompts/get`. See [Security notes](#security-notes). |
 | `FGA_HTTP_TARGET_MODE` | `deny` | HTTP-shaped targets are not authorized by this project; `passthrough` lets them through |
 
 ## AgentCore Policy (Cedar), Auth0 FGA, or this?
@@ -194,10 +242,16 @@ engine for input constraints.
   identity, missing or unsafe template values, unknown tools (with
   `"default": null`), malformed events and broken configuration all deny. A failed
   `tools/list` filter returns an empty list.
+* **Only tools are authorized.** Besides `tools/call`, the interceptor forwards
+  `initialize`, `ping`, `server/discover`, `notifications/*` and `tools/list`. Every
+  other method (`resources/*`, `prompts/*`, `tasks/*`, ...) is denied, because it can
+  return data no rule covers. `FGA_PASSTHROUGH_METHODS` opens methods for **every**
+  authenticated caller.
 * **JWT trust.** Claims are decoded **without signature verification**; this
   relies on the gateway's CUSTOM_JWT authorizer, which validates the token before
   interceptors run. On an AWS_IAM gateway the `Authorization` header is not
-  validated by the gateway, so use `FGA_IDENTITY_SOURCE=iam` there.
+  validated by the gateway, so use `FGA_IDENTITY_SOURCE=iam` there. Never use this
+  interceptor on a gateway with authorizer type `NONE`: anyone could send a forged token.
   Library users who call `authorize_tool_call` elsewhere must pass verified claims.
 * **Injection.** Arguments end up in object ids. Values containing `#`
   (userset syntax), whitespace or control characters, a bare `*` (public
@@ -248,19 +302,26 @@ Confirmed from AWS documentation:
   [gateway-fine-grained-access-control](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-fine-grained-access-control.html).
   AgentCore Policy: [policy.html](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy.html).
 
-Assumed (not specified in the docs we could read), configurable where possible:
+Observed on a live gateway (2026-12-20, not specified in the docs we could read):
 
-* **Deny body.** Docs show `transformedGatewayResponse` only with
-  `statusCode: 200` and a `result`. The blogs say "a structured MCP error" (one
-  uses status 403) without showing the body. Default: HTTP 200 with
+* **Deny body.** The default deny reaches the client unchanged: HTTP 200 with
   `{"jsonrpc":"2.0","id":<id>,"error":{"code":-32003,"message":"Not authorized to call tool '<name>'."}}`.
-  `-32003` is an arbitrary code in the JSON-RPC server-error range.
-* **Search tool body.** Only `structuredContent.tools` is described; we also
-  filter a `content[].text` item if it is JSON with a `tools` list.
+  `-32003` is an arbitrary code in the JSON-RPC server-error range. The target is
+  not invoked.
+* **Search tool body.** The blog describes `structuredContent.tools`. The response
+  we got had no `structuredContent`, only a `content[].text` item holding JSON with
+  a `tools` list. Both are filtered.
+* **Interceptor failure.** If the interceptor Lambda times out, the gateway does not
+  call the target and returns HTTP 500 with a generic error.
+
+Assumed:
+
 * **Headers on pass-through.** We return only `body` (as the docs' pass-through
-  example does), assuming omitted headers are kept.
+  example does), assuming omitted headers are kept. Lambda targets work this way;
+  targets that depend on forwarded headers are untested.
 * Streaming RESPONSE events for MCP (`isStreamingResponse`) pass through
-  unchanged unless they carry a `tools/list` result.
+  unchanged, except tool listings: those are filtered, or replaced by an empty
+  list if they cannot be parsed.
 
 OpenFGA modeling follows
 [Authorization for MCP servers](https://openfga.dev/docs/modeling/agents/mcp-authorization)
@@ -277,8 +338,17 @@ OpenFGA-based tool authorizers inside agent frameworks.
 * No JWKS verification inside the Lambda (relies on the gateway authorizer).
 * `tools/list` filtering issues one check per tool and rule; very large tool
   sets may want ListObjects instead (the SDK batches 50 checks per request).
+* A gateway takes at most one REQUEST and one RESPONSE interceptor. If you already
+  have one, call this project from it: see
+  [Combining with your own interceptor](#combining-with-your-own-interceptor).
+* `FGA_RULES` is a Lambda environment variable (4 KB for all variables together); use
+  `FGA_RULES_FILE` for larger rule sets.
+* In a VPC, `FGA_CREDENTIALS_SECRET_ARN` needs a route to Secrets Manager (a VPC
+  endpoint or NAT).
+* No third-party security review.
 * No decision cache, no audit sink beyond CloudWatch logs.
-* Not yet exercised on a live AgentCore Gateway.
+* Not yet exercised on a live gateway: AWS_IAM inbound auth, `tool_error` denies,
+  streaming responses, non-Lambda targets and the Strands hook.
 
 ## Development
 
@@ -309,6 +379,6 @@ MIT, Copyright (c) 2026 Shinya Harada. See [LICENSE](LICENSE).
 * OpenFGA のエラー、ID の欠落、不正なイベント、設定ミスはすべて拒否になります（fail closed）。
 * JWT の署名検証はゲートウェイの CUSTOM_JWT オーソライザーに任せています。AWS_IAM 認証のゲートウェイでは `FGA_IDENTITY_SOURCE=iam` を使ってください。
 * 権限の関係データをすでに OpenFGA で持っているチーム向けです。AgentCore Policy（Cedar）とは併用でき、インターセプターは Cedar 評価より前に実行されます。
-* 拒否レスポンスの形（JSON-RPC エラー、コード -32003）は AWS ドキュメントに明記がないため仮定です。設定で変更できます。
+* 拒否レスポンスの形（JSON-RPC エラー、コード -32003）は AWS ドキュメントに明記がありませんが、実際の Gateway でそのままクライアントに届くことを確認しました（2026-12-20、CUSTOM_JWT 認証、Lambda ターゲット）。設定で変更できます。
 
 詳細は英語の本文を参照してください。

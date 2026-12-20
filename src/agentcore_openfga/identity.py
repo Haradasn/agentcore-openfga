@@ -10,8 +10,8 @@ Documented sources (https://docs.aws.amazon.com/bedrock-agentcore/latest/devguid
 The JWT is decoded **without verifying its signature**. That is only safe
 because the gateway's CUSTOM_JWT authorizer validates the token before the
 interceptor runs. Never use ``identity_source="jwt"`` on a gateway whose
-inbound auth is AWS_IAM: there the Authorization header is not validated by the
-gateway and could be forged by the caller.
+inbound auth is AWS_IAM, NONE or AUTHENTICATE_ONLY: only CUSTOM_JWT is known to
+validate the token against your issuer, and an unvalidated one can be forged.
 """
 
 from __future__ import annotations

@@ -69,6 +69,8 @@ Resources:
         - SubnetIds: !Ref SubnetIds
           SecurityGroupIds: !Ref SecurityGroupIds
         - !Ref AWS::NoValue
+      # SAM adds AWSLambdaVPCAccessExecutionRole itself because VpcConfig is set. Listing it here
+      # too makes CloudFormation reject the role ("array items are not unique").
       Policies:
         - !If
           - HasSecret
@@ -76,10 +78,6 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref FgaCredentialsSecretArn
-          - !Ref AWS::NoValue
-        - !If
-          - InVpc
-          - AWSLambdaVPCAccessExecutionRole
           - !Ref AWS::NoValue
 
 Outputs:

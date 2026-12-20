@@ -13,6 +13,7 @@ from openfga_sdk.client.models import (
     ClientBatchCheckRequest,
     ClientCheckRequest,
 )
+from openfga_sdk.configuration import RetryParams
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.sync import OpenFgaClient
 
@@ -126,7 +127,11 @@ def client_from_env(env: Mapping[str, str] | None = None) -> OpenFgaCheckClient:
 
     ``FGA_API_URL``, ``FGA_STORE_ID``, ``FGA_MODEL_ID`` (recommended: pin the
     model), optional ``FGA_CREDENTIALS_SECRET_ARN``, ``FGA_CONSISTENCY`` and
-    ``FGA_TIMEOUT_MS`` (default 3000).
+    ``FGA_TIMEOUT_MS`` (default 3000, per attempt) and ``FGA_MAX_RETRIES`` (default 1).
+
+    The SDK would retry 3 times: with a server that does not answer that is
+    4 x 3 s, longer than the Lambda timeout, so the function would be killed
+    before it can return (and log) a deny.
     """
     env = os.environ if env is None else env
     secret_arn = env.get("FGA_CREDENTIALS_SECRET_ARN")
@@ -137,5 +142,6 @@ def client_from_env(env: Mapping[str, str] | None = None) -> OpenFgaCheckClient:
         authorization_model_id=env.get("FGA_MODEL_ID") or None,
         credentials=credentials,
         timeout_millisec=int(env.get("FGA_TIMEOUT_MS", "3000")),
+        retry_params=RetryParams(max_retry=int(env.get("FGA_MAX_RETRIES", "1"))),
     )
     return OpenFgaCheckClient(OpenFgaClient(configuration), consistency=env.get("FGA_CONSISTENCY") or None)
