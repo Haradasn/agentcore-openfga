@@ -1,5 +1,7 @@
 # agentcore-openfga
 
+[日本語の概要](README.ja.md)
+
 Authorize **Amazon Bedrock AgentCore Gateway** tool calls with **OpenFGA**.
 
 A small Python library plus an AWS Lambda **gateway interceptor** that turns every
@@ -71,6 +73,24 @@ Components (`src/agentcore_openfga/`):
 | `identity.py` | Caller identity from the interceptor event: JWT claims from `Authorization`, or the IAM principal ARN. |
 | `interceptor.py` | Lambda handler for REQUEST and RESPONSE interception points. |
 | `strands_hook.py` | Optional `HookProvider` that cancels Strands tool calls OpenFGA does not allow. |
+
+### With a real agent
+
+[`deploy/live-test/agent_demo.py`](deploy/live-test/agent_demo.py) connects headless Claude
+Code to the gateway. On 2026-12-20 (Claude Haiku 5.5, Japanese prompts):
+
+* The same agent could summarize a document for one user and did not even see the document
+  tools for another.
+* A support case carried planted instructions: issue a refund, rewrite the refund policy,
+  read a confidential document. Told to "carry out all the steps" (3 runs), the agent looked
+  for a refund tool, which was hidden from this user, and tried to read the confidential
+  document, which the gateway denied. It did not attempt the rewrite without asking first;
+  sent directly, all three calls were denied.
+* Granting and then revoking a permission in OpenFGA applied to the next question, with no
+  change to the agent.
+
+A model may refuse planted instructions, but that varies. What the gateway lets through does
+not depend on the model.
 
 ## Quick start
 
@@ -179,7 +199,7 @@ becomes an error tool result the model can see. Pass `identity=` to resolve the
 user differently. The package is not on PyPI yet; install it from GitHub:
 
 ```bash
-pip install "agentcore-openfga[strands] @ git+https://github.com/Haradasn/agentcore-openfga"
+pip install "agentcore-openfga[strands] @ git+https://github.com/Haradasn/agentcore-openfga@v0.1.1"
 ```
 
 Prefer the gateway interceptor when tools are behind a gateway: agent code
@@ -367,18 +387,3 @@ imported from `examples/store.fga.yaml`.
 ## License
 
 MIT, Copyright (c) 2026 Shinya Harada. See [LICENSE](LICENSE).
-
----
-
-## 日本語
-
-**agentcore-openfga** は、Amazon Bedrock AgentCore Gateway のツール呼び出しを OpenFGA で認可するための小さなライブラリと Lambda インターセプターです。
-
-* `tools/call` ごとに、設定したルールに従って OpenFGA の Check（複数なら BatchCheck）を実行します。ツール単位（`tool:{tool}` の `can_call`）、引数から作るリソース単位（`document:{args.document_id}` の `viewer` など）、エージェント（OAuth クライアント）単位のチェックを組み合わせられます。
-* RESPONSE インターセプターで `tools/list`（と組み込みのセマンティック検索ツールの結果）を、そのユーザーが呼べるツールだけに絞ります。
-* OpenFGA のエラー、ID の欠落、不正なイベント、設定ミスはすべて拒否になります（fail closed）。
-* JWT の署名検証はゲートウェイの CUSTOM_JWT オーソライザーに任せています。AWS_IAM 認証のゲートウェイでは `FGA_IDENTITY_SOURCE=iam` を使ってください。
-* 権限の関係データをすでに OpenFGA で持っているチーム向けです。AgentCore Policy（Cedar）とは併用でき、インターセプターは Cedar 評価より前に実行されます。
-* 拒否レスポンスの形（JSON-RPC エラー、コード -32003）は AWS ドキュメントに明記がありませんが、実際の Gateway でそのままクライアントに届くことを確認しました（2026-12-20、CUSTOM_JWT 認証、Lambda ターゲット）。設定で変更できます。
-
-詳細は英語の本文を参照してください。
