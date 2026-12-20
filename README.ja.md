@@ -10,3 +10,5 @@
 * 拒否レスポンスの形（JSON-RPC エラー、コード -32003）は AWS ドキュメントに明記がありませんが、実際の Gateway でそのままクライアントに届くことを確認しました（2026-12-20、CUSTOM_JWT 認証、Lambda ターゲット）。設定で変更できます。
 
 詳細は英語の [README](README.md) を参照してください。
+
+実機での検証の様子は、Zenn の記事「[プロンプトインジェクションされても権限の外に出さない：AgentCore Gateway × OpenFGA](https://zenn.dev/hardasn/articles/feabea41508b5a)」にまとめています。

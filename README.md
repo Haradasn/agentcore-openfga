@@ -1,6 +1,6 @@
 # agentcore-openfga
 
-[日本語の概要](README.ja.md)
+[日本語の概要](README.ja.md) | [Article about the live tests (in Japanese)](https://zenn.dev/hardasn/articles/feabea41508b5a)
 
 Authorize **Amazon Bedrock AgentCore Gateway** tool calls with **OpenFGA**.
 
