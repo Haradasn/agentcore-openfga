@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-20)
 
 Security
 
@@ -26,7 +26,8 @@ Changed
 Added
 
 * `deploy/live-test/`: a disposable AgentCore Gateway environment with allow/deny and
-  outage checks.
+  outage checks, and a demo with a real agent (headless Claude Code).
+* `README.ja.md`: the Japanese summary, moved out of the README.
 
 ## 0.1.0
 
