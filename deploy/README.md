@@ -48,4 +48,15 @@ python3 deploy/live-test/live_test.py outage   # freezes OpenFGA; calls must sti
 aws cloudformation delete-stack --stack-name agentcore-openfga-live
 ```
 
+Before deleting the stack you can let a real agent use the gateway:
+
+```bash
+python3 deploy/live-test/agent_demo.py         # headless Claude Code, uses your Claude plan
+```
+
+It asks the same agent for documents as two different users, gives it a support case with
+planted instructions (refund, rewrite the policy, read a confidential document), and grants
+and revokes a permission between questions. What the model does can vary between runs; what
+the gateway lets through does not depend on the model.
+
 Deleting the stack leaves the artifact bucket and the Lambda log groups behind.
