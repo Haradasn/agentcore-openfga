@@ -228,3 +228,46 @@ def test_example_rules_file_loads():
     rules = RuleSet.from_dict(json.loads((EXAMPLES / "rules.json").read_text()))
     assert rules.checks_for("docs___get_document")[2].uses_arguments
     assert not rules.checks_for("time___get_datetime")[0].uses_arguments
+
+
+def _rule(relation):
+    return [{"relation": relation, "object": "tool:{tool}"}]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_most_specific_pattern_wins_regardless_of_order(reverse):
+    patterns = {
+        "*": _rule("a"),
+        "docs___*": _rule("b"),
+        "docs___delete_*": _rule("c"),
+        "docs___x": _rule("d"),
+    }
+    items = list(patterns.items())
+    rules = RuleSet.from_dict({"tools": dict(reversed(items) if reverse else items)})
+    matched = {
+        t: rules.checks_for(t)[0].relation for t in ("z", "docs___get", "docs___delete_all", "docs___x")
+    }
+    assert matched == {"z": "a", "docs___get": "b", "docs___delete_all": "c", "docs___x": "d"}
+
+
+@pytest.mark.parametrize(
+    "bad", ["user:{claims.https://x/y}", "user:{claims.sub", "user:{}", "user:claims.sub}"]
+)
+def test_broken_placeholders_are_rejected_when_rules_load(bad):
+    with pytest.raises(ValueError):
+        RuleSet.from_dict({"principal": bad})
+    with pytest.raises(ValueError):
+        RuleSet.from_dict({"default": [{"relation": "r", "object": bad}]})
+
+
+def test_claim_names_with_a_colon():
+    client = FakeCheckClient({("user:t-1", "can_call", "tool:a")})
+    rules = RuleSet.from_dict({"principal": "user:{claims.custom:tenant}"})
+    assert ToolAuthorizer(client, rules).authorize_tool_call("a", {}, claims={"custom:tenant": "t-1"}).allowed
+
+
+def test_example_rules_deny_unlisted_tools_and_match_the_readme(example_rules):
+    assert example_rules.checks_for("docs___added_later") is None
+    readme = (EXAMPLES.parent / "README.md").read_text()
+    snippet = readme.split("`examples/rules.json`:\n\n```json\n", 1)[1].split("```", 1)[0]
+    assert json.loads(snippet) == json.loads((EXAMPLES / "rules.json").read_text())

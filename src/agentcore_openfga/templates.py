@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]+)*)\}")
+_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_:-]+)*)\}")
 _FORBIDDEN = re.compile(r"[\s#\x00-\x1f\x7f]")
 MAX_VALUE_LENGTH = 200
 
@@ -63,6 +63,16 @@ def render(template: str, variables: Mapping[str, Any]) -> str:
         return _validate_value(path, lookup(variables, path))
 
     return _PLACEHOLDER.sub(_sub, template)
+
+
+def validate_template(template: str) -> None:
+    """Raise TemplateError if ``template`` has braces that are not a valid placeholder.
+
+    Otherwise a typo, or a claim name the syntax cannot express, would be sent to
+    OpenFGA literally and deny every call without an explanation.
+    """
+    if re.search(r"[{}]", _PLACEHOLDER.sub("", template)):
+        raise TemplateError(f"invalid placeholder in template {template!r}")
 
 
 def placeholders(template: str) -> list[str]:

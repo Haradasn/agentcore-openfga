@@ -35,6 +35,31 @@ jobs:
         with:
           go-version: stable
       - name: Install OpenFGA CLI
-        run: go install github.com/openfga/cli/cmd/fga@latest
+        run: go install github.com/openfga/cli/cmd/fga@v0.9.0
       - name: Test example model
         run: fga model test --tests examples/store.fga.yaml
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Start OpenFGA
+        run: |
+          docker run -d --name openfga -p 8080:8080 openfga/openfga:v1.23.1 run
+          curl -sSf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/healthz
+      - name: Import the example store
+        run: |
+          docker run --rm --network host -v "$PWD/examples:/w:ro" openfga/cli:v0.9.0 \
+            store import --file /w/store.fga.yaml --api-url http://127.0.0.1:8080 > import.json
+          {
+            echo "FGA_IT_API_URL=http://127.0.0.1:8080"
+            echo "FGA_IT_STORE_ID=$(jq -er .store.id import.json)"
+            echo "FGA_IT_MODEL_ID=$(jq -er '[.. | .authorization_model_id? // empty][0]' import.json)"
+          } >> "$GITHUB_ENV"
+      - name: Test against OpenFGA
+        run: pytest -q tests/test_integration_openfga.py

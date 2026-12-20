@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from .templates import TemplateError, placeholders, render
+from .templates import TemplateError, placeholders, render, validate_template
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,10 @@ class CheckTemplate:
     object: str
     user: str | None = None
     context: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for template in (self.object, self.user or "", *self.context.values()):
+            validate_template(template)
 
     @property
     def uses_arguments(self) -> bool:
@@ -75,7 +80,8 @@ class RuleSet:
 
     * ``principal``: template for the OpenFGA user, e.g. ``user:{claims.sub}``.
     * ``tools``: tool name (exact, or an ``fnmatch`` pattern such as
-      ``billing___*``) -> list of checks. *All* checks must pass.
+      ``billing___*``) -> list of checks. *All* checks must pass. An exact
+      name wins, then the pattern with the most literal characters.
     * ``default``: checks for tools not matched in ``tools``. ``None`` means
       unknown tools are denied.
 
@@ -89,12 +95,15 @@ class RuleSet:
     tools: Mapping[str, Sequence[CheckTemplate]] = field(default_factory=dict)
     default: Sequence[CheckTemplate] | None = (CheckTemplate("can_call", "tool:{tool}"),)
 
+    def __post_init__(self) -> None:
+        validate_template(self.principal)
+
     def checks_for(self, tool_name: str) -> Sequence[CheckTemplate] | None:
         if tool_name in self.tools:
             return self.tools[tool_name]
-        for pattern, checks in self.tools.items():
-            if fnmatch.fnmatchcase(tool_name, pattern):
-                return checks
+        matches = [p for p in self.tools if fnmatch.fnmatchcase(tool_name, p)]
+        if matches:
+            return self.tools[max(matches, key=_specificity)]
         return self.default
 
     @classmethod
@@ -126,6 +135,11 @@ class RuleSet:
         if "default" in data:
             kwargs["default"] = None if data["default"] is None else _checks(data["default"])
         return cls(**kwargs)
+
+
+def _specificity(pattern: str) -> int:
+    """Number of literal characters in an ``fnmatch`` pattern."""
+    return len(re.sub(r"\[[^\]]*\]|[*?]", "", pattern))
 
 
 def split_tool_name(tool_name: str) -> tuple[str, str]:

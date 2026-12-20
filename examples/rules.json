@@ -1,9 +1,6 @@
 {
   "principal": "user:{claims.sub}",
-  "default": [
-    { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
-    { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
-  ],
+  "default": null,
   "tools": {
     "docs___get_document": [
       { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
@@ -14,6 +11,18 @@
       { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
       { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" },
       { "relation": "editor", "object": "document:{args.document_id}" }
+    ],
+    "billing___issue_refund": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
+    ],
+    "time___get_datetime": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
+    ],
+    "x_amz_bedrock_agentcore_search": [
+      { "relation": "can_call", "object": "tool:{tool}", "context": { "current_time": "{now}" } },
+      { "user": "agent:{claims.client_id}", "relation": "allowed_agent", "object": "tool:{tool}" }
     ]
   }
 }
