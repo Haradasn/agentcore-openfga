@@ -43,7 +43,7 @@ sequenceDiagram
     A->>G: tools/call {name, arguments} + Bearer JWT
     G->>G: inbound JWT authorizer validates token
     G->>I: REQUEST interceptor event (headers, JSON-RPC body)
-    I->>I: claims -> user:{sub}; rule -> checks
+    I->>I: claims -> user:{sub}, rule -> checks
     I->>F: Check / BatchCheck
     alt all checks allowed
         I-->>G: transformedGatewayRequest (unchanged body)
